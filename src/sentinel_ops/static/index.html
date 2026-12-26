@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sentinel Ops — Operator-in-the-Loop Mission Console</title>
+  <style>
+    :root {
+      --bg: #070b14; --panel: #0f172a; --border: #1e293b;
+      --text: #e2e8f0; --muted: #94a3b8; --cyan: #22d3ee;
+      --amber: #f59e0b; --green: #10b981; --red: #ef4444;
+    }
+    * { box-sizing: border-box; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: 0.06em; color: var(--cyan); }
+    .badge { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: #111827; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: 380px 1fr; gap: 20px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    h2 { margin: 0 0 12px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+    textarea, input { width: 100%; background: #020617; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; }
+    textarea { height: 170px; resize: vertical; }
+    .row { display: flex; gap: 8px; margin-top: 10px; }
+    button { cursor: pointer; border: 0; border-radius: 8px; padding: 10px 14px; font-weight: 600; font-size: 13px; }
+    .btn-primary { background: var(--cyan); color: #020617; flex: 1; }
+    .btn-approve { background: var(--green); color: #020617; flex: 1; }
+    .btn-reject { background: var(--red); color: #fff; flex: 1; }
+    .run-item { display: flex; justify-content: space-between; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; cursor: pointer; font-size: 12px; }
+    .run-item:hover { border-color: var(--cyan); }
+    .step { border-left: 3px solid var(--cyan); background: #0b1220; padding: 10px 12px; border-radius: 6px; margin-bottom: 10px; font-size: 13px; }
+    .step.paused { border-left-color: var(--amber); background: #1c1507; }
+    .mono { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: var(--muted); white-space: pre-wrap; margin-top: 6px; }
+    .hitl-box { border: 1px solid var(--amber); background: #1c1507; border-radius: 10px; padding: 14px; margin-top: 14px; display: none; }
+    .brief-box { border: 1px solid var(--green); background: #062119; border-radius: 10px; padding: 14px; margin-top: 14px; display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>SENTINEL OPS // MISSION TRIAGE CONSOLE</h1>
+    <span class="badge">AIR-GAP READY · SSE STREAM · SQLITE CHECKPOINTING</span>
+  </header>
+
+  <div class="grid">
+    <div>
+      <div class="card">
+        <h2>1. Messy Telemetry / Log Input</h2>
+        <textarea id="rawInput" placeholder="Leave blank to run the built-in mission_incident_log.txt sample, or paste raw noisy logs..."></textarea>
+        <div class="row">
+          <button class="btn-primary" onclick="startRun()">Launch Triage Agent</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top: 16px;">
+        <h2>Durable SQLite Runs (Survives Restarts)</h2>
+        <div id="runsList" class="mono">Loading...</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>2. Live SSE Agent Stream &amp; HITL Control</h2>
+      <div id="ingestSummary" class="mono" style="margin-bottom: 12px;">Click "Launch Triage Agent" to ingest logs and stream live tool calls.</div>
+      <div id="streamLog"></div>
+
+      <div id="hitlBox" class="hitl-box">
+        <strong style="color: var(--amber);">PAUSED — AWAITING OPERATOR APPROVAL</strong>
+        <div id="hitlDetail" class="mono"></div>
+        <div class="row" style="margin-top: 10px;">
+          <input id="operatorId" value="op.sahle" placeholder="Operator ID" />
+          <input id="operatorNote" placeholder="Approval / rejection note..." />
+        </div>
+        <div class="row">
+          <button class="btn-approve" onclick="submitDecision(true)">Approve Quarantine</button>
+          <button class="btn-reject" onclick="submitDecision(false)">Reject &amp; Adapt</button>
+        </div>
+      </div>
+
+      <div id="briefBox" class="brief-box">
+        <strong style="color: var(--green);">MISSION BRIEF — COMPLETED</strong>
+        <div id="briefText" style="margin-top: 6px; font-size: 13px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let activeRunId = null;
+
+    async function refreshRuns() {
+      const res = await fetch('/runs');
+      const data = await res.json();
+      const el = document.getElementById('runsList');
+      if (!data.runs.length) { el.textContent = 'No runs persisted yet.'; return; }
+      el.innerHTML = data.runs.map(r => `
+        <div class="run-item" onclick="streamRun('${r.run_id}')">
+          <span><strong>${r.run_id}</strong> · ${r.source_name}</span>
+          <span style="color:${r.status === 'AWAITING_APPROVAL' ? '#f59e0b' : '#10b981'}">${r.status}</span>
+        </div>
+      `).join('');
+    }
+
+    async function startRun() {
+      const raw = document.getElementById('rawInput').value;
+      const res = await fetch('/runs/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source_name: 'mission_incident_log.txt', raw_text: raw || null })
+      });
+      const data = await res.json();
+      await refreshRuns();
+      streamRun(data.run_id);
+    }
+
+    function streamRun(runId) {
+      activeRunId = runId;
+      document.getElementById('streamLog').innerHTML = '';
+      document.getElementById('hitlBox').style.display = 'none';
+      document.getElementById('briefBox').style.display = 'none';
+
+      const es = new EventSource(`/runs/${runId}/stream`);
+      es.addEventListener('ingested', (e) => {
+        const d = JSON.parse(e.data);
+        document.getElementById('ingestSummary').textContent =
+          `INGESTED: ${d.source_name} | Dropped Noise: ${d.dropped_noise_units} | Assets: [${d.unique_assets.join(', ')}] | IPs: [${d.unique_ips.join(', ')}] | Highest Severity: ${d.highest_severity}`;
+      });
+      es.addEventListener('step', (e) => {
+        const s = JSON.parse(e.data);
+        const div = document.createElement('div');
+        div.className = 'step' + (s.paused_for_approval ? ' paused' : '');
+        div.innerHTML = `<strong>Step ${s.step}${s.tool_name ? ' · ' + s.tool_name : ''}</strong><br/>${s.thought}` +
+          (s.observation ? `<div class="mono">${JSON.stringify(s.observation)}</div>` : '') +
+          (s.error ? `<div class="mono" style="color:#ef4444">ERROR: ${s.error}</div>` : '');
+        document.getElementById('streamLog').appendChild(div);
+      });
+      es.addEventListener('status', (e) => {
+        const st = JSON.parse(e.data);
+        es.close();
+        if (st.status === 'AWAITING_APPROVAL') {
+          document.getElementById('hitlDetail').textContent =
+            `Pending Tool: ${st.pending_tool_name}(${JSON.stringify(st.pending_arguments)})`;
+          document.getElementById('hitlBox').style.display = 'block';
+        } else if (st.final_brief) {
+          document.getElementById('briefText').textContent = st.final_brief;
+          document.getElementById('briefBox').style.display = 'block';
+        }
+      });
+    }
+
+    async function submitDecision(approved) {
+      if (!activeRunId) return;
+      const operator_id = document.getElementById('operatorId').value || 'op.sahle';
+      const note = document.getElementById('operatorNote').value || '';
+      await fetch(`/runs/${activeRunId}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved, operator_id, note })
+      });
+      await refreshRuns();
+      streamRun(activeRunId);
+    }
+
+    refreshRuns();
+  </script>
+</body>
+</html>
