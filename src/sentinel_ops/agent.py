@@ -210,3 +210,50 @@ class MissionAgent:
         st.status = "MAX_STEPS_EXCEEDED"
         st.final_brief = "Stopped safely: maximum tool-calling step budget reached."
         return st
+
+    def resume(
+        self,
+        doc: IngestedDocument,
+        state: AgentState,
+        *,
+        approved: bool,
+        operator_id: str,
+        note: str = "",
+    ) -> AgentState:
+        """Resume a paused AWAITING_APPROVAL run after an operator Approve/Reject decision."""
+        if state.status != "AWAITING_APPROVAL" or not state.pending_tool_name:
+            raise ValueError(
+                f"Run {state.run_id!r} is not awaiting approval (status={state.status})."
+            )
+
+        tool_name = state.pending_tool_name
+        args = dict(state.pending_arguments)
+        state.pending_tool_name = None
+        state.pending_arguments = {}
+
+        if approved:
+            tool = self.tools[tool_name]
+            obs = tool.handler(**args)
+            obs["approved_by"] = operator_id
+            state.operator_feedback = f"APPROVED by {operator_id}" + (f": {note}" if note else "")
+            state.steps.append(
+                StepRecord(
+                    step=len(state.steps) + 1,
+                    thought=f"Operator {operator_id} approved high-risk tool {tool_name}.",
+                    tool_name=tool_name,
+                    arguments=args,
+                    observation=obs,
+                )
+            )
+        else:
+            state.operator_feedback = f"REJECTED by {operator_id}" + (f": {note}" if note else "")
+            state.steps.append(
+                StepRecord(
+                    step=len(state.steps) + 1,
+                    thought=f"Operator {operator_id} rejected {tool_name}; skipping containment.",
+                    tool_name=None,
+                    observation={"decision": "REJECTED", "operator": operator_id, "note": note},
+                )
+            )
+
+        return self.run(doc, state)
