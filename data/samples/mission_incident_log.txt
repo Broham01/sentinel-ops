@@ -1,0 +1,8 @@
+--- CORRUPTED TELEMETRY HEADER ### %%%
+2026-12-25T14:02:11Z [INFO] HEARTBEAT asset=UAV-07 sector=NORTH-4 status=NOMINAL
+   
+2026-12-25T14:04:33Z [WARN] LINK_DEGRADED asset=UAV-07 peer_ip=198.51.100.77 latency_ms=890
+noise_frame_drop=0xFF00AA
+2026-12-25T14:05:09Z [CRITICAL] UNAUTHORIZED_CMD asset=UAV-07 relay=ENCLAVE-GW-02 src_ip=198.51.100.77 detail="Unsigned waypoint override attempted on sector NORTH-4"
+2026-12-25T14:05:14Z [HIGH] EGRESS_SPIKE asset=ENCLAVE-GW-02 dst_ip=203.0.113.88 bytes=48291004
+2026-12-25T14:05:45Z [INFO] OPERATOR_ALERT ticket_ref=OPS-9042 queued for mission triage
